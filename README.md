@@ -143,6 +143,16 @@ squid report.squid --database data.sqlite --compact
 
 Both forms render as the same table in a Markdown viewer.
 
+## Init SQL
+
+Use `--init` to execute a SQL file before rendering. If `--database` / `-d` is
+omitted, the init file runs against the default in-memory SQLite database:
+
+```console
+squid report.squid --init setup.sql
+squid report.squid --database data.sqlite --init setup.sql
+```
+
 ## HTML output
 
 If no `--output` file is specified, output is written to stdout as Markdown. Setting the output file
@@ -196,6 +206,7 @@ Arguments:
 Options:
   -d, --dbname <DBNAME>      Database name, local SQLite path, or full postgresql://, postgres://, or mysql:// URI
       --database <DBNAME>    Alias for --dbname
+  -i, --init <INIT>          Execute this SQL file against the database before rendering
   -h, --host <HOST>          Database host for Postgres/MySQL connections
   -p, --port <PORT>          Database port for Postgres/MySQL connections
   -U, --username <USERNAME>  Database username for Postgres/MySQL connections

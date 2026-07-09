@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{ArgAction, Parser, ValueEnum};
 use mysql::Opts;
+use mysql::prelude::Queryable;
 use postgres::NoTls;
 use rusqlite::Connection;
 
@@ -36,6 +37,27 @@ enum Database {
     Mysql(mysql::Conn),
 }
 
+impl Database {
+    fn execute_sql_file(&mut self, path: &Path) -> Result<()> {
+        let sql = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read init SQL file {}", path.display()))?;
+
+        match self {
+            Database::Sqlite(connection) => connection
+                .execute_batch(&sql)
+                .with_context(|| format!("failed to execute init SQL from {}", path.display()))?,
+            Database::Postgres(connection) => connection
+                .batch_execute(&sql)
+                .with_context(|| format!("failed to execute init SQL from {}", path.display()))?,
+            Database::Mysql(connection) => connection
+                .query_drop(&sql)
+                .with_context(|| format!("failed to execute init SQL from {}", path.display()))?,
+        }
+
+        Ok(())
+    }
+}
+
 impl squidown::SqlExecutor for Database {
     fn execute_sql(&mut self, sql: &str) -> Result<squidown::QueryOutput> {
         match self {
@@ -63,6 +85,10 @@ struct Cli {
     /// Database name, local SQLite path, or full postgresql://, postgres://, or mysql:// URI.
     #[arg(short = 'd', long = "dbname", visible_alias = "database")]
     dbname: Option<String>,
+
+    /// Execute this SQL file against the database before rendering.
+    #[arg(short = 'i', long)]
+    init: Option<PathBuf>,
 
     /// Database host for Postgres/MySQL connections.
     #[arg(short = 'h', long)]
@@ -118,6 +144,10 @@ fn main() -> Result<()> {
         cli.username.as_deref(),
         cli.password.as_deref(),
     )?;
+
+    if let Some(init) = cli.init.as_deref() {
+        database.execute_sql_file(init)?;
+    }
 
     let pages = render_pages(
         &inputs,
@@ -733,6 +763,20 @@ mod tests {
     }
 
     #[test]
+    fn init_accepts_a_file_path() {
+        let cli = Cli::try_parse_from(["squid", "report.squid", "--init", "setup.sql"]).unwrap();
+
+        assert_eq!(cli.init, Some(PathBuf::from("setup.sql")));
+    }
+
+    #[test]
+    fn init_short_flag_accepts_a_file_path() {
+        let cli = Cli::try_parse_from(["squid", "report.squid", "-i", "setup.sql"]).unwrap();
+
+        assert_eq!(cli.init, Some(PathBuf::from("setup.sql")));
+    }
+
+    #[test]
     fn database_url_is_used_when_dbname_is_omitted() {
         let previous = std::env::var("DATABASE_URL").ok();
         unsafe {
@@ -754,6 +798,30 @@ mod tests {
                 None => std::env::remove_var("DATABASE_URL"),
             }
         }
+    }
+
+    #[test]
+    fn init_sql_runs_against_default_in_memory_sqlite_database() {
+        let path = std::env::temp_dir().join(format!(
+            "squid-init-{}-{}.sql",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("unnamed")
+        ));
+        std::fs::write(
+            &path,
+            "create table users (name text); insert into users values ('Ada');",
+        )
+        .unwrap();
+
+        let mut database = open_database(None, None, None, None, None, None).unwrap();
+        database.execute_sql_file(&path).unwrap();
+        let output =
+            squidown::render_compact_with_executor("{|select name from users|}", &mut database)
+                .unwrap();
+
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(output, "| name |\n| --- |\n| Ada |\n");
     }
 
     #[test]
