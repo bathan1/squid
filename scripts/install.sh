@@ -30,11 +30,50 @@ esac
 target="${target_arch}-${target_os}"
 asset="${bin}-${target}.tar.gz"
 
+download() {
+  url="$1"
+  output="$2"
+
+  if command -v curl >/dev/null 2>&1; then
+    curl --fail --location --silent --show-error "$url" -o "$output"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q "$url" -O "$output"
+  else
+    echo "curl or wget is required" >&2
+    exit 1
+  fi
+}
+
+download_stdout() {
+  url="$1"
+
+  if command -v curl >/dev/null 2>&1; then
+    curl --fail --location --silent --show-error "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q "$url" -O -
+  else
+    echo "curl or wget is required" >&2
+    exit 1
+  fi
+}
+
 if [ "$version" = "latest" ]; then
-  url="https://github.com/${repo}/releases/latest/download/${asset}"
-else
-  url="https://github.com/${repo}/releases/download/${version}/${asset}"
+  api_url="https://api.github.com/repos/${repo}/releases"
+  echo "Resolving latest release from ${api_url}" >&2
+  version="$(
+    download_stdout "$api_url" \
+      | tr '{,' '\n\n' \
+      | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
+      | sed -n '1p'
+  )"
+
+  if [ -z "$version" ]; then
+    echo "could not resolve latest release for ${repo}" >&2
+    exit 1
+  fi
 fi
+
+url="https://github.com/${repo}/releases/download/${version}/${asset}"
 
 tmpdir="$(mktemp -d)"
 cleanup() {
@@ -45,14 +84,7 @@ trap cleanup EXIT INT TERM
 mkdir -p "$install_dir"
 
 echo "Downloading ${url}" >&2
-if command -v curl >/dev/null 2>&1; then
-  curl --fail --location --silent --show-error "$url" -o "$tmpdir/$asset"
-elif command -v wget >/dev/null 2>&1; then
-  wget -q "$url" -O "$tmpdir/$asset"
-else
-  echo "curl or wget is required" >&2
-  exit 1
-fi
+download "$url" "$tmpdir/$asset"
 
 tar -xzf "$tmpdir/$asset" -C "$tmpdir"
 install "$tmpdir/$bin" "$install_dir/$bin"
